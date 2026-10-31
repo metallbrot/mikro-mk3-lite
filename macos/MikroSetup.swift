@@ -14,10 +14,17 @@ struct MikroButtonsPage: View {
                                 Circle().fill(model.activeButtons.contains(index) ? Studio.accent : Studio.muted.opacity(0.3)).frame(width: 4, height: 4)
                                 Text(MikroModel.buttonNames[index]).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
                             }
-                            HStack {
-                                Text("CC").font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(Studio.muted)
-                                Spacer()
-                                MIDIIntegerField(value: Binding(get: { model.settings.button_ccs[index] }, set: { model.settings.button_ccs[index] = $0 }), range: 0...127, label: "\(MikroModel.buttonNames[index]) MIDI CC")
+                            if let label = model.assignmentSwitchLabel(for: index) {
+                                Label(label, systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 10)).foregroundStyle(Studio.accent)
+                                    .frame(maxWidth: .infinity, alignment: .leading).frame(height: 26)
+                                    .help("Change this button in the Knob or Touch strip page.")
+                            } else {
+                                HStack {
+                                    Text("CC").font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundStyle(Studio.muted)
+                                    Spacer()
+                                    MIDIIntegerField(value: Binding(get: { model.settings.button_ccs[index] }, set: { model.settings.button_ccs[index] = $0 }), range: 0...127, label: "\(MikroModel.buttonNames[index]) MIDI CC")
+                                }
                             }
                         }.padding(12).background(model.activeButtons.contains(index) ? Studio.accent.opacity(0.10) : Studio.surface, in: RoundedRectangle(cornerRadius: 9))
                             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(model.activeButtons.contains(index) ? Studio.accent.opacity(0.5) : Studio.line))

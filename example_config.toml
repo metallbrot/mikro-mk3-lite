@@ -5,3 +5,11 @@ midi_channel = 1
 encoder_cc = 1
 encoder_mode = "relative"
 touch_strip_cc = 9
+
+# Optional A/B assignment switching. Button indices follow the app's button
+# order: Volume = 3, Pitch = 10, Mod = 11, Encoder Press = 39.
+# Use the same button for both controls to switch them together.
+# encoder_switch_button = 3
+# touch_strip_switch_button = 3
+# encoder_alternate = { cc = 74, mode = "absolute", initial = 64 }
+# touch_strip_alternate = { cc = 1, mode = "cc" }

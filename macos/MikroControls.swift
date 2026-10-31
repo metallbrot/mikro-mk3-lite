@@ -4,13 +4,16 @@ struct KnobWorkspace: View {
     @Bindable var model: MikroModel
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
-    private var absolute: Bool { model.settings.encoder_mode == "absolute" }
+    @State private var editingAlternate = false
+    private var assignment: EncoderAssignment { model.settings.encoderAssignment(alternate: editingAlternate) }
+    private var absolute: Bool { model.activeEncoderAssignment.mode == "absolute" }
+    private var editingAbsolute: Bool { assignment.mode == "absolute" }
     private var normalized: Double {
-        let span = max(1, model.settings.encoder_max - model.settings.encoder_min)
-        return min(1, max(0, Double(model.encoderValue - model.settings.encoder_min) / Double(span)))
+        let span = max(1, model.activeEncoderAssignment.max - model.activeEncoderAssignment.min)
+        return min(1, max(0, Double(model.encoderValue - model.activeEncoderAssignment.min) / Double(span)))
     }
     private var formatDetail: String {
-        switch model.settings.encoder_relative_format {
+        switch assignment.relative_format {
         case "twos_complement": return "Clockwise 1 · counterclockwise 127"
         case "sign_magnitude": return "Clockwise 1 · counterclockwise 65"
         default: return "Clockwise 65 · counterclockwise 63"
@@ -20,6 +23,8 @@ struct KnobWorkspace: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                AssignmentSwitchingCard(control: "Knob", switchButton: $model.settings.encoder_switch_button,
+                    editingAlternate: $editingAlternate, activeAlternate: model.encoderAlternate, connected: model.connected)
                 HStack(alignment: .top, spacing: 28) {
                     knobMonitor.frame(width: 260)
                     Rectangle().fill(Studio.line).frame(width: 1)
@@ -66,51 +71,73 @@ struct KnobWorkspace: View {
                 VStack(spacing: 5) {
                     Text(absolute ? String(model.encoderValue) : model.encoderHasActivity ? (model.encoderLastDelta > 0 ? "+\(model.encoderLastDelta)" : "\(model.encoderLastDelta)") : "—")
                         .font(.system(size: 34, weight: .medium, design: .monospaced)).foregroundStyle(Studio.text).contentTransition(.numericText())
-                    Text(absolute ? (model.encoderHasActivity ? "VALUE" : "INITIAL") : "LAST DELTA")
+                    Text(absolute ? (model.encoderHasActivity || model.settings.encoder_switch_button != nil ? "VALUE" : "INITIAL") : "LAST DELTA")
                         .font(.system(size: 8, weight: .semibold)).tracking(1.5).foregroundStyle(Studio.muted)
                 }
             }.frame(width: 226, height: 226)
             HStack {
-                VStack(alignment: .leading, spacing: 5) { overline("MIDI CC"); Text(String(format: "%03d", model.settings.encoder_cc)).font(.system(size: 16, weight: .medium, design: .monospaced)) }
+                VStack(alignment: .leading, spacing: 5) { overline("MIDI CC"); Text(String(format: "%03d", model.activeEncoderAssignment.cc)).font(.system(size: 16, weight: .medium, design: .monospaced)) }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 5) { overline("MODE"); Text(absolute ? "Absolute" : "Relative").font(.system(size: 13, weight: .medium)).foregroundStyle(Studio.accent) }
             }
-            Text("Turn the knob to see its value.").font(.system(size: 10)).foregroundStyle(Studio.muted)
+            Text("Assignment \(model.encoderAlternate ? "B" : "A") · Turn the knob to see its value.").font(.system(size: 10)).foregroundStyle(Studio.muted)
         }
     }
 
     private var mapping: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack { overline("KNOB MAPPING"); Spacer(); Text("Channel \(model.settings.midi_channel)").font(.system(size: 10)).foregroundStyle(Studio.muted) }
-            HStack { Text("MIDI control change"); Spacer(); MIDIIntegerField(value: $model.settings.encoder_cc, range: 0...127, label: "Knob MIDI CC") }
-            Picker("Knob mode", selection: $model.settings.encoder_mode) { Text("Relative").tag("relative"); Text("Absolute").tag("absolute") }.pickerStyle(.segmented).labelsHidden()
+            HStack { overline("KNOB MAPPING"); Text("Editing \(editingAlternate ? "B" : "A")").font(.system(size: 10)).foregroundStyle(Studio.accent); Spacer(); Text("Channel \(model.settings.midi_channel)").font(.system(size: 10)).foregroundStyle(Studio.muted) }
+            HStack { Text("MIDI control change"); Spacer(); MIDIIntegerField(value: mappingValue(\.cc), range: 0...127, label: "Knob MIDI CC") }
+            Picker("Knob mode", selection: mappingValue(\.mode)) { Text("Relative").tag("relative"); Text("Absolute").tag("absolute") }.pickerStyle(.segmented).labelsHidden()
             VStack(alignment: .leading, spacing: 9) {
-                if absolute {
+                if editingAbsolute {
                     overline("VALUE RANGE")
                     HStack(spacing: 15) {
-                        rangeValue("Minimum", binding: Binding(get: { model.settings.encoder_min }, set: { model.setEncoderMinimum($0) }), range: 0...(model.settings.encoder_max - 1))
-                        rangeValue("Maximum", binding: Binding(get: { model.settings.encoder_max }, set: { model.setEncoderMaximum($0) }), range: (model.settings.encoder_min + 1)...127)
-                        rangeValue("Initial", binding: $model.settings.encoder_initial, range: model.settings.encoder_min...model.settings.encoder_max)
+                        rangeValue("Minimum", binding: Binding(get: { assignment.min }, set: { setMinimum($0) }), range: 0...(assignment.max - 1))
+                        rangeValue("Maximum", binding: Binding(get: { assignment.max }, set: { setMaximum($0) }), range: (assignment.min + 1)...127)
+                        rangeValue("Initial", binding: mappingValue(\.initial), range: assignment.min...assignment.max)
                     }
                     Text("Turning sends values within this range.").font(.system(size: 10)).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
                 } else {
                     overline("DAW ENCODER FORMAT")
-                    Picker("Encoder format", selection: $model.settings.encoder_relative_format) {
+                    Picker("Encoder format", selection: mappingValue(\.relative_format)) {
                         Text("64 offset").tag("offset")
                         Text("Two’s complement").tag("twos_complement")
                         Text("Sign magnitude").tag("sign_magnitude")
                     }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
-                    Text(formatDetail + (model.settings.encoder_invert ? " · reversed" : ""))
+                    Text(formatDetail + (assignment.invert ? " · reversed" : ""))
                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(Studio.muted)
                 }
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Studio.inset, in: RoundedRectangle(cornerRadius: 9))
             HStack {
-                VStack(alignment: .leading, spacing: 4) { Text("Step size"); Text(absolute ? "Value change per detent" : "MIDI increments per detent").font(.system(size: 10)).foregroundStyle(Studio.muted) }
+                VStack(alignment: .leading, spacing: 4) { Text("Step size"); Text(editingAbsolute ? "Value change per detent" : "MIDI increments per detent").font(.system(size: 10)).foregroundStyle(Studio.muted) }
                 Spacer()
-                MIDIIntegerField(value: $model.settings.encoder_step, range: 1...16, label: "Knob step size")
+                MIDIIntegerField(value: mappingValue(\.step), range: 1...16, label: "Knob step size")
             }
-            Toggle("Reverse direction", isOn: $model.settings.encoder_invert).toggleStyle(.switch).controlSize(.small)
+            Toggle("Reverse direction", isOn: mappingValue(\.invert)).toggleStyle(.switch).controlSize(.small)
         }
+    }
+
+    private func mappingValue<Value>(_ keyPath: WritableKeyPath<EncoderAssignment, Value>) -> Binding<Value> {
+        Binding(get: { assignment[keyPath: keyPath] }, set: { value in
+            var next = assignment
+            next[keyPath: keyPath] = value
+            model.settings.setEncoderAssignment(next, alternate: editingAlternate)
+        })
+    }
+
+    private func setMinimum(_ value: Int) {
+        var next = assignment
+        next.min = min(max(0, value), next.max - 1)
+        next.initial = max(next.initial, next.min)
+        model.settings.setEncoderAssignment(next, alternate: editingAlternate)
+    }
+
+    private func setMaximum(_ value: Int) {
+        var next = assignment
+        next.max = max(min(127, value), next.min + 1)
+        next.initial = min(next.initial, next.max)
+        model.settings.setEncoderAssignment(next, alternate: editingAlternate)
     }
 
     private func rangeValue(_ title: String, binding: Binding<Int>, range: ClosedRange<Int>) -> some View {
@@ -128,7 +155,12 @@ struct KnobWorkspace: View {
                 Spacer()
                 Circle().fill(model.activeButtons.contains(index) ? Studio.accent : Studio.muted.opacity(0.25)).frame(width: 5, height: 5)
             }
-            HStack { Text("CC").font(.system(size: 11, design: .monospaced)).foregroundStyle(Studio.muted); Spacer(); MIDIIntegerField(value: Binding(get: { model.settings.button_ccs[index] }, set: { model.settings.button_ccs[index] = $0 }), range: 0...127, label: "Knob \(title.lowercased()) CC") }
+            if let label = model.assignmentSwitchLabel(for: index) {
+                Label(label, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 11)).foregroundStyle(Studio.accent)
+            } else {
+                HStack { Text("CC").font(.system(size: 11, design: .monospaced)).foregroundStyle(Studio.muted); Spacer(); MIDIIntegerField(value: Binding(get: { model.settings.button_ccs[index] }, set: { model.settings.button_ccs[index] = $0 }), range: 0...127, label: "Knob \(title.lowercased()) CC") }
+            }
         }.padding(18).frame(width: 150).background(Studio.surface, in: RoundedRectangle(cornerRadius: 11))
     }
 }
@@ -136,11 +168,15 @@ struct KnobWorkspace: View {
 struct TouchStripWorkspace: View {
     @Bindable var model: MikroModel
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    private var pitchBend: Bool { model.settings.touch_strip_mode == "pitch_bend" }
+    @State private var editingAlternate = false
+    private var assignment: StripAssignment { model.settings.stripAssignment(alternate: editingAlternate) }
+    private var pitchBend: Bool { assignment.mode == "pitch_bend" }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                AssignmentSwitchingCard(control: "Touch strip", switchButton: $model.settings.touch_strip_switch_button,
+                    editingAlternate: $editingAlternate, activeAlternate: model.touchStripAlternate, connected: model.connected)
                 VStack(alignment: .leading, spacing: 25) {
                     HStack {
                         overline("TOUCH STRIP")
@@ -151,7 +187,7 @@ struct TouchStripWorkspace: View {
                         Text(String(format: "%03d", model.stripValue)).font(.system(size: 46, weight: .medium, design: .monospaced)).tracking(-2)
                         Text("POSITION / 127").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Studio.muted)
                         Spacer()
-                        Text(pitchBend ? "Pitch bend" : "CC \(model.settings.touch_strip_cc)").font(.system(size: 13, weight: .medium)).foregroundStyle(Studio.accent)
+                        Text("\(model.touchStripAlternate ? "B" : "A") · " + (model.activeStripAssignment.mode == "pitch_bend" ? "Pitch bend" : "CC \(model.activeStripAssignment.cc)")).font(.system(size: 13, weight: .medium)).foregroundStyle(Studio.accent)
                     }
                     HStack(spacing: 6) {
                         ForEach(0..<32) { segment in
@@ -166,9 +202,9 @@ struct TouchStripWorkspace: View {
                 }.padding(26).background(Studio.surface, in: RoundedRectangle(cornerRadius: 14))
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 20) {
-                        overline("STRIP MAPPING")
-                        Picker("Touch strip mode", selection: $model.settings.touch_strip_mode) { Text("Control change").tag("cc"); Text("Pitch bend").tag("pitch_bend") }.pickerStyle(.segmented).labelsHidden()
-                        HStack { Text("MIDI CC").foregroundStyle(pitchBend ? Studio.muted : Studio.text); Spacer(); MIDIIntegerField(value: $model.settings.touch_strip_cc, range: 0...127, label: "Touch strip MIDI CC").disabled(pitchBend).opacity(pitchBend ? 0.4 : 1) }
+                        HStack { overline("STRIP MAPPING"); Text("Editing \(editingAlternate ? "B" : "A")").font(.system(size: 10)).foregroundStyle(Studio.accent) }
+                        Picker("Touch strip mode", selection: mappingValue(\.mode)) { Text("Control change").tag("cc"); Text("Pitch bend").tag("pitch_bend") }.pickerStyle(.segmented).labelsHidden()
+                        HStack { Text("MIDI CC").foregroundStyle(pitchBend ? Studio.muted : Studio.text); Spacer(); MIDIIntegerField(value: mappingValue(\.cc), range: 0...127, label: "Touch strip MIDI CC").disabled(pitchBend).opacity(pitchBend ? 0.4 : 1) }
                         Text(pitchBend ? "CC is unused in pitch-bend mode." : "Sends values from 0 to 127.").font(.system(size: 11)).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
                     }.padding(24).frame(maxWidth: .infinity).background(Studio.surface, in: RoundedRectangle(cornerRadius: 12))
                     VStack(alignment: .leading, spacing: 15) {
@@ -179,6 +215,50 @@ struct TouchStripWorkspace: View {
                 }
             }.padding(28)
         }
+    }
+
+    private func mappingValue<Value>(_ keyPath: WritableKeyPath<StripAssignment, Value>) -> Binding<Value> {
+        Binding(get: { assignment[keyPath: keyPath] }, set: { value in
+            var next = assignment
+            next[keyPath: keyPath] = value
+            model.settings.setStripAssignment(next, alternate: editingAlternate)
+        })
+    }
+}
+
+private struct AssignmentSwitchingCard: View {
+    let control: String
+    @Binding var switchButton: Int?
+    @Binding var editingAlternate: Bool
+    let activeAlternate: Bool
+    let connected: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                overline("BUTTON SWITCHING")
+                Spacer()
+                Text("\(connected ? "Active" : "Assignment"): \(activeAlternate ? "B" : "A")")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Studio.accent)
+            }
+            HStack(spacing: 22) {
+                Picker("Switch button", selection: $switchButton) {
+                    Text("Off").tag(nil as Int?)
+                    ForEach(0..<40, id: \.self) { index in
+                        Text(MikroModel.buttonNames[index]).tag(Optional(index))
+                    }
+                }.frame(maxWidth: .infinity).accessibilityLabel("\(control) assignment switch button")
+                Picker("Edit assignment", selection: $editingAlternate) {
+                    Text("Edit A").tag(false)
+                    Text("Edit B").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                    .accessibilityLabel("\(control) assignment to edit")
+            }
+            Text(switchButton.map { "Press \(MikroModel.buttonNames[$0]) to toggle A/B. This button switches assignments instead of sending its CC. Choose the same button for both controls to switch them together." }
+                 ?? "Choose a hardware button to switch between two assignments while playing. Configure A and B below; selecting an editor does not switch the live assignment.")
+                .font(.system(size: 11)).foregroundStyle(Studio.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(20).background(Studio.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

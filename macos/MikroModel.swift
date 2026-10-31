@@ -3,6 +3,71 @@ import AppKit
 import SwiftUI
 import Observation
 
+struct EncoderAssignment: Codable, Equatable {
+    var cc = 74
+    var mode = "relative"
+    var step = 1
+    var invert = false
+    var relative_format = "offset"
+    var min = 0
+    var max = 127
+    var initial = 64
+
+    enum CodingKeys: String, CodingKey {
+        case cc, mode, step, invert, relative_format, min, max, initial
+    }
+
+    init(cc: Int = 74, mode: String = "relative", step: Int = 1, invert: Bool = false, relative_format: String = "offset", min: Int = 0, max: Int = 127, initial: Int = 64) {
+        self.cc = cc
+        self.mode = mode
+        self.step = step
+        self.invert = invert
+        self.relative_format = relative_format
+        self.min = min
+        self.max = max
+        self.initial = initial
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cc = try c.decodeIfPresent(Int.self, forKey: .cc) ?? cc
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? mode
+        step = try c.decodeIfPresent(Int.self, forKey: .step) ?? step
+        invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? invert
+        relative_format = try c.decodeIfPresent(String.self, forKey: .relative_format) ?? relative_format
+        min = try c.decodeIfPresent(Int.self, forKey: .min) ?? min
+        max = try c.decodeIfPresent(Int.self, forKey: .max) ?? max
+        initial = try c.decodeIfPresent(Int.self, forKey: .initial) ?? initial
+    }
+
+    var isValid: Bool {
+        (0...127).contains(cc) && ["relative", "absolute"].contains(mode)
+            && (1...16).contains(step) && ["offset", "twos_complement", "sign_magnitude"].contains(relative_format)
+            && (0...127).contains(min) && (0...127).contains(max) && min < max
+            && (min...max).contains(initial)
+    }
+}
+
+struct StripAssignment: Codable, Equatable {
+    var cc = 1
+    var mode = "cc"
+
+    enum CodingKeys: String, CodingKey { case cc, mode }
+
+    init(cc: Int = 1, mode: String = "cc") {
+        self.cc = cc
+        self.mode = mode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cc = try c.decodeIfPresent(Int.self, forKey: .cc) ?? cc
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? mode
+    }
+
+    var isValid: Bool { (0...127).contains(cc) && ["cc", "pitch_bend"].contains(mode) }
+}
+
 struct MikroSettings: Codable, Equatable {
     var notemaps = [48, 49, 50, 51, 44, 45, 46, 47, 40, 41, 42, 43, 36, 37, 38, 39]
     var pad_colors = [11, 11, 12, 12, 9, 9, 13, 13, 8, 8, 2, 2, 7, 7, 4, 4]
@@ -18,8 +83,12 @@ struct MikroSettings: Codable, Equatable {
     var encoder_min = 0
     var encoder_max = 127
     var encoder_initial = 64
+    var encoder_switch_button: Int?
+    var encoder_alternate = EncoderAssignment()
     var touch_strip_cc = 9
     var touch_strip_mode = "cc"
+    var touch_strip_switch_button: Int?
+    var touch_strip_alternate = StripAssignment()
     var poly_aftertouch = false
     var client_name = "Mikro MIDI"
     var port_name = "Mikro MIDI"
@@ -27,6 +96,7 @@ struct MikroSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case notemaps, pad_colors, pad_idle_brightness, pad_active_brightness, midi_channel, button_ccs
         case encoder_cc, encoder_mode, encoder_step, encoder_invert, encoder_relative_format, encoder_min, encoder_max, encoder_initial
+        case encoder_switch_button, encoder_alternate, touch_strip_switch_button, touch_strip_alternate
         case touch_strip_cc, touch_strip_mode, poly_aftertouch, client_name, port_name
     }
 
@@ -49,11 +119,47 @@ struct MikroSettings: Codable, Equatable {
         encoder_min = try c.decodeIfPresent(Int.self, forKey: .encoder_min) ?? encoder_min
         encoder_max = try c.decodeIfPresent(Int.self, forKey: .encoder_max) ?? encoder_max
         encoder_initial = try c.decodeIfPresent(Int.self, forKey: .encoder_initial) ?? encoder_initial
+        encoder_switch_button = try c.decodeIfPresent(Int.self, forKey: .encoder_switch_button)
+        encoder_alternate = try c.decodeIfPresent(EncoderAssignment.self, forKey: .encoder_alternate) ?? encoder_alternate
         touch_strip_cc = try c.decodeIfPresent(Int.self, forKey: .touch_strip_cc) ?? touch_strip_cc
         touch_strip_mode = try c.decodeIfPresent(String.self, forKey: .touch_strip_mode) ?? touch_strip_mode
+        touch_strip_switch_button = try c.decodeIfPresent(Int.self, forKey: .touch_strip_switch_button)
+        touch_strip_alternate = try c.decodeIfPresent(StripAssignment.self, forKey: .touch_strip_alternate) ?? touch_strip_alternate
         poly_aftertouch = try c.decodeIfPresent(Bool.self, forKey: .poly_aftertouch) ?? poly_aftertouch
         client_name = try c.decodeIfPresent(String.self, forKey: .client_name) ?? client_name
         port_name = try c.decodeIfPresent(String.self, forKey: .port_name) ?? port_name
+    }
+
+    func encoderAssignment(alternate: Bool) -> EncoderAssignment {
+        alternate ? encoder_alternate : EncoderAssignment(cc: encoder_cc, mode: encoder_mode, step: encoder_step, invert: encoder_invert, relative_format: encoder_relative_format, min: encoder_min, max: encoder_max, initial: encoder_initial)
+    }
+
+    mutating func setEncoderAssignment(_ assignment: EncoderAssignment, alternate: Bool) {
+        if alternate {
+            encoder_alternate = assignment
+        } else {
+            encoder_cc = assignment.cc
+            encoder_mode = assignment.mode
+            encoder_step = assignment.step
+            encoder_invert = assignment.invert
+            encoder_relative_format = assignment.relative_format
+            encoder_min = assignment.min
+            encoder_max = assignment.max
+            encoder_initial = assignment.initial
+        }
+    }
+
+    func stripAssignment(alternate: Bool) -> StripAssignment {
+        alternate ? touch_strip_alternate : StripAssignment(cc: touch_strip_cc, mode: touch_strip_mode)
+    }
+
+    mutating func setStripAssignment(_ assignment: StripAssignment, alternate: Bool) {
+        if alternate {
+            touch_strip_alternate = assignment
+        } else {
+            touch_strip_cc = assignment.cc
+            touch_strip_mode = assignment.mode
+        }
     }
 
     func write(to url: URL) throws {
@@ -74,6 +180,9 @@ struct MikroSettings: Codable, Equatable {
               (0...127).contains(encoder_min), (0...127).contains(encoder_max), encoder_min < encoder_max,
               (encoder_min...encoder_max).contains(encoder_initial),
               ["cc", "pitch_bend"].contains(touch_strip_mode),
+              encoder_alternate.isValid, touch_strip_alternate.isValid,
+              encoder_switch_button.map({ (0...39).contains($0) }) ?? true,
+              touch_strip_switch_button.map({ (0...39).contains($0) }) ?? true,
               !client_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !port_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !client_name.contains("\0"), !port_name.contains("\0")
@@ -125,8 +234,16 @@ struct ActivityItem: Identifiable {
 @Observable @MainActor final class MikroModel {
     var settings = MikroSettings() {
         didSet {
-            if settings.encoder_mode != oldValue.encoder_mode || settings.encoder_cc != oldValue.encoder_cc || settings.encoder_min != oldValue.encoder_min || settings.encoder_max != oldValue.encoder_max || settings.encoder_initial != oldValue.encoder_initial {
-                encoderValue = settings.encoder_initial
+            let oldEncoder = oldValue.encoderAssignment(alternate: encoderAlternate)
+            let encoderSelectorChanged = settings.encoder_switch_button != oldValue.encoder_switch_button
+            let stripSelectorChanged = settings.touch_strip_switch_button != oldValue.touch_strip_switch_button
+            let sharedSelectorChanged = (encoderSelectorChanged || stripSelectorChanged)
+                && settings.encoder_switch_button != nil && settings.encoder_switch_button == settings.touch_strip_switch_button
+            if encoderSelectorChanged || sharedSelectorChanged { encoderAlternate = false }
+            if stripSelectorChanged || sharedSelectorChanged { touchStripAlternate = false }
+            let encoder = activeEncoderAssignment
+            if encoder.mode != oldEncoder.mode || encoder.cc != oldEncoder.cc || encoder.min != oldEncoder.min || encoder.max != oldEncoder.max || encoder.initial != oldEncoder.initial {
+                encoderValue = encoder.initial
                 encoderHasActivity = false
             }
             scheduleSave()
@@ -145,6 +262,8 @@ struct ActivityItem: Identifiable {
     var activeButtons = Set<Int>()
     var velocities: [Int: Int] = [:]
     var activity: [ActivityItem] = []
+    var encoderAlternate = false
+    var touchStripAlternate = false
     var encoderValue = 64
     var encoderHasActivity = false
     var encoderRotation = 0.0
@@ -197,6 +316,16 @@ struct ActivityItem: Identifiable {
     }
 
     var connected: Bool { state == "connected" }
+    var activeEncoderAssignment: EncoderAssignment { settings.encoderAssignment(alternate: encoderAlternate) }
+    var activeStripAssignment: StripAssignment { settings.stripAssignment(alternate: touchStripAlternate) }
+    func assignmentSwitchLabel(for button: Int) -> String? {
+        let knob = settings.encoder_switch_button == button
+        let strip = settings.touch_strip_switch_button == button
+        if knob && strip { return "Knob + strip A/B" }
+        if knob { return "Knob A/B" }
+        if strip { return "Strip A/B" }
+        return nil
+    }
     var stateTitle: String {
         switch state {
         case "connected": return "Connected"
@@ -303,6 +432,7 @@ struct ActivityItem: Identifiable {
                 self.hasProcess = false
                 self.inputPipe = nil
                 self.clearInputFeedback()
+                self.resetAssignmentFeedback()
                 self.state = "stopped"
                 self.statusMessage = child.terminationStatus == 0 ? "Driver stopped" : "Driver stopped. Open Setup for help."
                 if child.terminationStatus != 0 { self.log("Driver exited with code \(child.terminationStatus)") }
@@ -316,6 +446,7 @@ struct ActivityItem: Identifiable {
             errorPipe = errors
             outputBuffer = ""
             hasProcess = true
+            resetAssignmentFeedback()
             encoderValue = settings.encoder_initial
             encoderHasActivity = false
             encoderRotation = 0
@@ -376,6 +507,13 @@ struct ActivityItem: Identifiable {
         stripTouched = false
     }
 
+    private func resetAssignmentFeedback() {
+        encoderAlternate = false
+        touchStripAlternate = false
+        encoderValue = settings.encoder_initial
+        stripValue = 0
+    }
+
     private func scheduleSave() {
         guard !loading else { return }
         saveWork?.cancel()
@@ -426,7 +564,7 @@ struct ActivityItem: Identifiable {
         let type = event["type"] as? String ?? ""
         // Events already queued when the editor was hidden must not rebuild UI
         // state or logs. On reopening, wait for the driver's authoritative state.
-        if ["pad", "button", "encoder", "strip"].contains(type) {
+        if ["pad", "button", "encoder", "strip", "assignment"].contains(type) {
             guard appBehavior.editorVisible && !awaitingInputSnapshot else { return }
         }
         switch type {
@@ -435,6 +573,7 @@ struct ActivityItem: Identifiable {
             statusMessage = event["message"] as? String ?? stateTitle
             if !connected {
                 clearInputFeedback()
+                if state == "stopped" { resetAssignmentFeedback() }
                 awaitingInputSnapshot = appBehavior.editorVisible
             }
             log(statusMessage)
@@ -448,11 +587,36 @@ struct ActivityItem: Identifiable {
             clearInputFeedback()
             activePads = Set(heldPads.indices.filter { heldPads[$0] }.map(Self.physicalPad))
             activeButtons = Set(heldButtons.indices.filter { heldButtons[$0] })
+            encoderAlternate = event["encoder_alternate"] as? Bool ?? false
+            touchStripAlternate = event["touch_strip_alternate"] as? Bool ?? false
             encoderValue = currentEncoder
-            encoderHasActivity = settings.encoder_mode == "absolute"
+            encoderHasActivity = activeEncoderAssignment.mode == "absolute"
             stripValue = currentStrip
             stripTouched = touched
             awaitingInputSnapshot = false
+        case "assignment":
+            guard let encoder = event["encoder_alternate"] as? Bool,
+                  let strip = event["touch_strip_alternate"] as? Bool,
+                  let currentEncoder = event["encoder_value"] as? Int, (0...127).contains(currentEncoder),
+                  let currentStrip = event["strip_value"] as? Int, (0...127).contains(currentStrip)
+            else { return }
+            let encoderChanged = encoderAlternate != encoder
+            let stripChanged = touchStripAlternate != strip
+            encoderAlternate = encoder
+            touchStripAlternate = strip
+            encoderValue = currentEncoder
+            stripValue = currentStrip
+            stripTouched = event["strip_touched"] as? Bool ?? stripTouched
+            if encoderChanged {
+                encoderHasActivity = false
+                encoderLastDelta = 0
+                encoderRotation = 0
+                log("Knob  ·  assignment \(encoder ? "B" : "A")  ·  CC \(activeEncoderAssignment.cc)")
+            }
+            if stripChanged {
+                let assignment = activeStripAssignment
+                log("Touch strip  ·  assignment \(strip ? "B" : "A")  ·  \(assignment.mode == "pitch_bend" ? "pitch bend" : "CC \(assignment.cc)")")
+            }
         case "pad":
             guard let pad = event["pad"] as? Int, (1...16).contains(pad) else { return }
             let pressed = event["pressed"] as? Bool ?? false
@@ -466,17 +630,19 @@ struct ActivityItem: Identifiable {
             guard let button = event["button"] as? Int, (0..<41).contains(button) else { return }
             let pressed = event["pressed"] as? Bool ?? false
             if pressed { activeButtons.insert(button) } else { activeButtons.remove(button) }
-            if pressed { log("\(Self.buttonNames[button])  ·  CC \(event["cc"] as? Int ?? settings.button_ccs[button])") }
+            if pressed && assignmentSwitchLabel(for: button) == nil { log("\(Self.buttonNames[button])  ·  CC \(event["cc"] as? Int ?? settings.button_ccs[button])") }
         case "encoder":
             encoderValue = event["value"] as? Int ?? encoderValue
             encoderLastDelta = event["delta"] as? Int ?? 0
             encoderRotation += Double(encoderLastDelta) * 6
             encoderHasActivity = true
-            log("Knob  ·  CC \(settings.encoder_cc)  ·  \(encoderLastDelta > 0 ? "+" : "")\(encoderLastDelta)")
+            log("Knob  ·  CC \(event["cc"] as? Int ?? activeEncoderAssignment.cc)  ·  \(encoderLastDelta > 0 ? "+" : "")\(encoderLastDelta)")
         case "strip":
             stripValue = event["value"] as? Int ?? 0
             stripTouched = event["touched"] as? Bool ?? false
-            log("Touch strip  ·  \(settings.touch_strip_mode == "pitch_bend" ? "pitch bend" : "CC \(settings.touch_strip_cc)")  ·  \(stripValue)")
+            let mode = event["mode"] as? String ?? activeStripAssignment.mode
+            let cc = event["cc"] as? Int ?? activeStripAssignment.cc
+            log("Touch strip  ·  \(mode == "pitch_bend" ? "pitch bend" : "CC \(cc)")  ·  \(stripValue)")
         case "configured": break
         case "error":
             statusMessage = event["message"] as? String ?? "Driver error"

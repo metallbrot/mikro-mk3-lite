@@ -16,6 +16,8 @@ check-app:
 	target/swift-checks/login-item
 	swiftc -parse-as-library macos/MikroAppBehavior.swift macos/MikroLoginItem.swift macos/MikroModel.swift scripts/check-background.swift -o target/swift-checks/background
 	target/swift-checks/background
+	swiftc -parse-as-library macos/MikroAppBehavior.swift macos/MikroLoginItem.swift macos/MikroModel.swift scripts/check-assignments.swift -o target/swift-checks/assignments
+	target/swift-checks/assignments
 
 check-launch: app
 	swift scripts/check-launch.swift "dist/Mikro MIDI.app"

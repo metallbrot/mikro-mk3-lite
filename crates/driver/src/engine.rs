@@ -1,5 +1,5 @@
 use crate::input::InputReport;
-use crate::settings::Settings;
+use crate::settings::{EncoderAssignment, Settings, StripAssignment};
 use maschine_library::controls::{Buttons, PadEventType};
 use maschine_library::lights::{Brightness, Lights, PadColors};
 use serde::Serialize;
@@ -43,7 +43,16 @@ pub(crate) enum Event {
     Configured {
         settings: Settings,
     },
+    Assignment {
+        encoder_alternate: bool,
+        touch_strip_alternate: bool,
+        encoder_value: u8,
+        strip_value: u8,
+        strip_touched: bool,
+    },
     Snapshot {
+        encoder_alternate: bool,
+        touch_strip_alternate: bool,
         held_pads: [bool; 16],
         held_buttons: Vec<bool>,
         encoder_value: u8,
@@ -65,8 +74,16 @@ pub(crate) struct Engine {
     pub settings: Settings,
     held_pads: [bool; 16],
     held_buttons: [bool; 41],
+    // Physical edges survive Panic/configure, which clear MIDI feedback.
+    physical_buttons: [bool; 41],
+    button_midi_active: [bool; 41],
+    encoder_assignments: [EncoderAssignment; 2],
+    strip_assignments: [StripAssignment; 2],
+    encoder_alternate: bool,
+    touch_strip_alternate: bool,
     encoder_previous: Option<u8>,
-    encoder_absolute: u8,
+    encoder_absolute: [u8; 2],
+    encoder_values: [u8; 2],
     encoder_value: u8,
     strip_raw: u8,
     strip_value: u8,
@@ -77,14 +94,26 @@ pub(crate) struct Engine {
 
 impl Engine {
     pub(crate) fn new(settings: Settings) -> Self {
-        let encoder_absolute = settings.encoder_initial;
+        let encoder_assignments = settings.encoder_assignments();
+        let strip_assignments = settings.strip_assignments();
+        let encoder_absolute = [
+            encoder_assignments[0].initial,
+            encoder_assignments[1].initial,
+        ];
         Self {
             settings,
             held_pads: [false; 16],
             held_buttons: [false; 41],
+            physical_buttons: [false; 41],
+            button_midi_active: [false; 41],
+            encoder_assignments,
+            strip_assignments,
+            encoder_alternate: false,
+            touch_strip_alternate: false,
             encoder_previous: None,
             encoder_absolute,
-            encoder_value: encoder_absolute,
+            encoder_values: encoder_absolute,
+            encoder_value: encoder_absolute[0],
             strip_raw: 0,
             strip_value: 0,
             pitch_bend_active: false,
@@ -101,6 +130,8 @@ impl Engine {
     /// indices follow the grid/settings order, unlike physical-number events.
     pub(crate) fn snapshot(&self) -> Event {
         Event::Snapshot {
+            encoder_alternate: self.encoder_alternate,
+            touch_strip_alternate: self.touch_strip_alternate,
             held_pads: self.held_pads,
             held_buttons: self.held_buttons.to_vec(),
             encoder_value: self.encoder_value,
@@ -156,14 +187,36 @@ impl Engine {
                 encoder,
                 slider,
             } => {
+                let mut assignment_changed = false;
                 for (button, pressed) in pressed.into_iter().enumerate() {
+                    let rising = pressed && !self.physical_buttons[button];
+                    self.physical_buttons[button] = pressed;
+                    if rising && self.settings.encoder_switch_button == Some(button as u8) {
+                        self.clear_encoder_output(&mut effects);
+                        self.encoder_alternate = !self.encoder_alternate;
+                        self.encoder_value =
+                            self.encoder_values[usize::from(self.encoder_alternate)];
+                        assignment_changed = true;
+                    }
+                    if rising && self.settings.touch_strip_switch_button == Some(button as u8) {
+                        self.clear_strip_output(&mut effects);
+                        self.touch_strip_alternate = !self.touch_strip_alternate;
+                        // A stationary touch must also reach the new assignment.
+                        self.strip_raw = 0;
+                        assignment_changed = true;
+                    }
                     if self.held_buttons[button] == pressed {
                         continue;
                     }
                     self.held_buttons[button] = pressed;
                     let cc = self.settings.button_ccs[button];
                     let value = if pressed { 127 } else { 0 };
-                    effects.midi.push([0xb0 | channel, cc, value]);
+                    if (!self.settings.is_switch_button(button) && pressed)
+                        || (!pressed && self.button_midi_active[button])
+                    {
+                        effects.midi.push([0xb0 | channel, cc, value]);
+                        self.button_midi_active[button] = pressed;
+                    }
                     if self.observing {
                         effects.events.push(Event::Button {
                             button,
@@ -174,50 +227,55 @@ impl Engine {
                     }
                     effects.lights_changed = true;
                 }
+                if assignment_changed && self.observing {
+                    effects.events.push(self.assignment_event(slider != 0));
+                }
+                let bank = usize::from(self.encoder_alternate);
+                let mapping = &self.encoder_assignments[bank];
                 let encoder = encoder & 0x0f;
                 if let Some(previous) = self.encoder_previous {
-                    let direction = if self.settings.encoder_invert { -1 } else { 1 };
+                    let direction = if mapping.invert { -1 } else { 1 };
                     let delta = i16::from(encoder_delta(previous, encoder))
                         * direction
-                        * i16::from(self.settings.encoder_step);
+                        * i16::from(mapping.step);
                     if delta != 0 {
-                        let cc = self.settings.encoder_cc;
-                        let value = if self.settings.encoder_mode == "relative" {
-                            let value =
-                                match (self.settings.encoder_relative_format.as_str(), delta > 0) {
-                                    ("twos_complement", true) | ("sign_magnitude", true) => 1,
-                                    ("twos_complement", false) => 127,
-                                    ("sign_magnitude", false) | ("offset", true) => 65,
-                                    _ => 63,
-                                };
+                        let cc = mapping.cc;
+                        let value = if mapping.mode == "relative" {
+                            let value = match (mapping.relative_format.as_str(), delta > 0) {
+                                ("twos_complement", true) | ("sign_magnitude", true) => 1,
+                                ("twos_complement", false) => 127,
+                                ("sign_magnitude", false) | ("offset", true) => 65,
+                                _ => 63,
+                            };
                             for _ in 0..delta.unsigned_abs() {
                                 effects.midi.push([0xb0 | channel, cc, value]);
                             }
                             value
                         } else {
-                            self.encoder_absolute = (i16::from(self.encoder_absolute) + delta)
-                                .clamp(
-                                    i16::from(self.settings.encoder_min),
-                                    i16::from(self.settings.encoder_max),
-                                ) as u8;
+                            self.encoder_absolute[bank] = (i16::from(self.encoder_absolute[bank])
+                                + delta)
+                                .clamp(i16::from(mapping.min), i16::from(mapping.max))
+                                as u8;
                             effects
                                 .midi
-                                .push([0xb0 | channel, cc, self.encoder_absolute]);
-                            self.encoder_absolute
+                                .push([0xb0 | channel, cc, self.encoder_absolute[bank]]);
+                            self.encoder_absolute[bank]
                         };
                         self.encoder_value = value;
+                        self.encoder_values[bank] = value;
                         if self.observing {
                             effects.events.push(Event::Encoder { value, delta, cc });
                         }
                     }
                 }
                 self.encoder_previous = Some(encoder);
+                let mapping = &self.strip_assignments[usize::from(self.touch_strip_alternate)];
                 let slider = slider.min(200);
                 if slider != self.strip_raw {
                     let touched = slider != 0;
                     if touched {
                         self.strip_value = strip_value(slider);
-                        if self.settings.touch_strip_mode == "pitch_bend" {
+                        if mapping.mode == "pitch_bend" {
                             let bend = (u32::from(slider - 1) * 16383 / 199) as u16;
                             self.pitch_bend_active = bend != 8192;
                             effects.midi.push([
@@ -228,19 +286,17 @@ impl Engine {
                         } else if self.strip_raw == 0
                             || strip_value(self.strip_raw) != self.strip_value
                         {
-                            effects.midi.push([
-                                0xb0 | channel,
-                                self.settings.touch_strip_cc,
-                                self.strip_value,
-                            ]);
+                            effects
+                                .midi
+                                .push([0xb0 | channel, mapping.cc, self.strip_value]);
                         }
                     }
                     if self.observing {
                         effects.events.push(Event::Strip {
                             value: self.strip_value,
                             touched,
-                            cc: self.settings.touch_strip_cc,
-                            mode: self.settings.touch_strip_mode.clone(),
+                            cc: mapping.cc,
+                            mode: mapping.mode.clone(),
                         });
                     }
                     self.strip_raw = slider;
@@ -256,6 +312,43 @@ impl Engine {
         effects
     }
 
+    fn assignment_event(&self, strip_touched: bool) -> Event {
+        Event::Assignment {
+            encoder_alternate: self.encoder_alternate,
+            touch_strip_alternate: self.touch_strip_alternate,
+            encoder_value: self.encoder_value,
+            strip_value: self.strip_value,
+            strip_touched,
+        }
+    }
+
+    fn clear_encoder_output(&mut self, effects: &mut Effects) {
+        if self.encoder_assignments[usize::from(self.encoder_alternate)].cc == 64
+            && self.sustain_active
+        {
+            effects
+                .midi
+                .push([0xb0 | (self.settings.midi_channel - 1), 64, 0]);
+            self.sustain_active = false;
+        }
+    }
+
+    fn clear_strip_output(&mut self, effects: &mut Effects) {
+        let mapping = &self.strip_assignments[usize::from(self.touch_strip_alternate)];
+        if mapping.mode == "pitch_bend" && self.pitch_bend_active {
+            effects
+                .midi
+                .push([0xe0 | (self.settings.midi_channel - 1), 0, 64]);
+            self.pitch_bend_active = false;
+        }
+        if mapping.mode == "cc" && mapping.cc == 64 && self.sustain_active {
+            effects
+                .midi
+                .push([0xb0 | (self.settings.midi_channel - 1), 64, 0]);
+            self.sustain_active = false;
+        }
+    }
+
     pub(crate) fn configure(&mut self, settings: Settings) -> Effects {
         let mapping_changed = self.settings.notemaps != settings.notemaps
             || self.settings.midi_channel != settings.midi_channel
@@ -265,41 +358,75 @@ impl Engine {
         } else {
             Effects::default()
         };
-        let controls_changed = self.settings.encoder_mode != settings.encoder_mode
-            || self.settings.encoder_cc != settings.encoder_cc
-            || self.settings.touch_strip_cc != settings.touch_strip_cc
-            || self.settings.touch_strip_mode != settings.touch_strip_mode;
-        if controls_changed && self.sustain_active {
-            effects
-                .midi
-                .push([0xb0 | (self.settings.midi_channel - 1), 64, 0]);
-            self.sustain_active = false;
+        let encoder_assignments = settings.encoder_assignments();
+        let strip_assignments = settings.strip_assignments();
+        let encoder_selector_changed =
+            self.settings.encoder_switch_button != settings.encoder_switch_button;
+        let strip_selector_changed =
+            self.settings.touch_strip_switch_button != settings.touch_strip_switch_button;
+        let linked_selector_changed = (encoder_selector_changed || strip_selector_changed)
+            && settings.encoder_switch_button.is_some()
+            && settings.encoder_switch_button == settings.touch_strip_switch_button;
+        let reset_encoder = encoder_selector_changed || linked_selector_changed;
+        let reset_strip = strip_selector_changed || linked_selector_changed;
+        let encoder_bank = usize::from(self.encoder_alternate);
+        let strip_bank = usize::from(self.touch_strip_alternate);
+        let encoder_changed = self.encoder_assignments[encoder_bank]
+            .value_mapping_changed(&encoder_assignments[encoder_bank]);
+        let strip_changed = self.strip_assignments[strip_bank] != strip_assignments[strip_bank];
+        if encoder_changed || reset_encoder {
+            self.clear_encoder_output(&mut effects);
         }
-        if self.settings.encoder_mode != settings.encoder_mode
-            || self.settings.encoder_cc != settings.encoder_cc
-            || self.settings.encoder_min != settings.encoder_min
-            || self.settings.encoder_max != settings.encoder_max
-            || self.settings.encoder_initial != settings.encoder_initial
-        {
-            self.encoder_absolute = settings.encoder_initial;
-            self.encoder_value = settings.encoder_initial;
-            self.encoder_previous = None;
-        }
-        if self.settings.touch_strip_cc != settings.touch_strip_cc
-            || self.settings.touch_strip_mode != settings.touch_strip_mode
-        {
-            if self.pitch_bend_active && settings.touch_strip_mode != "pitch_bend" {
-                effects
-                    .midi
-                    .push([0xe0 | (self.settings.midi_channel - 1), 0, 64]);
-                self.pitch_bend_active = false;
-            }
+        if strip_changed || reset_strip {
+            self.clear_strip_output(&mut effects);
             self.strip_raw = 0;
         }
+        for (bank, assignment) in encoder_assignments.iter().enumerate() {
+            if self.encoder_assignments[bank].value_mapping_changed(assignment) {
+                self.encoder_absolute[bank] = assignment.initial;
+                self.encoder_values[bank] = assignment.initial;
+                if bank == encoder_bank {
+                    self.encoder_previous = None;
+                }
+            }
+        }
+        if reset_encoder {
+            self.encoder_alternate = false;
+        }
+        if reset_strip {
+            self.touch_strip_alternate = false;
+        }
+        self.encoder_value = self.encoder_values[usize::from(self.encoder_alternate)];
+        // Reserving a pressed MIDI button must release its old CC, without
+        // releasing unrelated notes or treating the held button as a new press.
+        for button in 0..41 {
+            if settings.is_switch_button(button) && self.button_midi_active[button] {
+                let cc = self.settings.button_ccs[button];
+                effects
+                    .midi
+                    .push([0xb0 | (self.settings.midi_channel - 1), cc, 0]);
+                if cc == 64 {
+                    self.sustain_active = false;
+                }
+                self.button_midi_active[button] = false;
+            }
+        }
+        self.encoder_assignments = encoder_assignments;
+        self.strip_assignments = strip_assignments;
         self.settings = settings;
         effects.events.push(Event::Configured {
             settings: self.settings.clone(),
         });
+        if self.observing
+            && (encoder_changed
+                || strip_changed
+                || encoder_selector_changed
+                || strip_selector_changed)
+        {
+            effects
+                .events
+                .push(self.assignment_event(self.strip_raw != 0));
+        }
         effects.lights_changed = true;
         effects
     }
@@ -329,7 +456,10 @@ impl Engine {
         for (button, held) in self.held_buttons.iter_mut().enumerate() {
             if *held {
                 let cc = self.settings.button_ccs[button];
-                effects.midi.push([0xb0 | channel, cc, 0]);
+                if self.button_midi_active[button] {
+                    effects.midi.push([0xb0 | channel, cc, 0]);
+                    self.button_midi_active[button] = false;
+                }
                 if self.observing {
                     effects.events.push(Event::Button {
                         button,
@@ -354,8 +484,10 @@ impl Engine {
             effects.events.push(Event::Strip {
                 value: self.strip_value,
                 touched: false,
-                cc: self.settings.touch_strip_cc,
-                mode: self.settings.touch_strip_mode.clone(),
+                cc: self.strip_assignments[usize::from(self.touch_strip_alternate)].cc,
+                mode: self.strip_assignments[usize::from(self.touch_strip_alternate)]
+                    .mode
+                    .clone(),
             });
         }
         self.strip_raw = 0;
@@ -396,9 +528,17 @@ impl Engine {
             if let Some(button) = num::FromPrimitive::from_usize(index) {
                 let button: Buttons = button;
                 if lights.button_has_light(button) {
+                    let illuminated = if self.settings.is_switch_button(index) {
+                        (self.settings.encoder_switch_button == Some(index as u8)
+                            && self.encoder_alternate)
+                            || (self.settings.touch_strip_switch_button == Some(index as u8)
+                                && self.touch_strip_alternate)
+                    } else {
+                        *pressed
+                    };
                     lights.set_button(
                         button,
-                        if *pressed {
+                        if illuminated {
                             Brightness::Normal
                         } else {
                             Brightness::Off
@@ -471,6 +611,329 @@ mod tests {
         observed.paint(&mut observed_lights);
         hidden.paint(&mut hidden_lights);
         assert_eq!(observed_lights.report(), hidden_lights.report());
+    }
+
+    #[test]
+    fn switch_edges_toggle_once_consume_cc_and_latch_led() {
+        let settings = Settings {
+            encoder_switch_button: Some(3),
+            ..Settings::default()
+        };
+        let mut engine = Engine::new(settings.clone());
+        engine.process(controls(&[], 0, 0));
+        let press = engine.process(controls(&[3], 0, 0));
+        assert!(press.midi.is_empty());
+        assert!(matches!(
+            press.events[0],
+            Event::Button {
+                button: 3,
+                pressed: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            press.events[1],
+            Event::Assignment {
+                encoder_alternate: true,
+                ..
+            }
+        ));
+        assert!(engine.process(controls(&[3], 0, 0)).events.is_empty());
+        assert!(engine.process(controls(&[], 0, 0)).midi.is_empty());
+        let mut lights = Lights::new();
+        engine.paint(&mut lights);
+        assert_eq!(lights.get_button(Buttons::Volume), Brightness::Normal);
+        assert_eq!(
+            engine.process(controls(&[], 1, 0)).midi,
+            vec![[0xb0, 74, 65]]
+        );
+        assert!(engine.process(controls(&[3], 1, 0)).midi.is_empty());
+        engine.paint(&mut lights);
+        assert_eq!(lights.get_button(Buttons::Volume), Brightness::Off);
+        assert_eq!(
+            engine.process(controls(&[], 2, 0)).midi,
+            vec![[0xb0, 1, 65]]
+        );
+        assert_eq!(engine.settings, settings); // Runtime selection is not a preset edit.
+    }
+
+    #[test]
+    fn same_button_switches_both_before_simultaneous_motion() {
+        let mut engine = Engine::new(Settings {
+            encoder_switch_button: Some(39),
+            touch_strip_switch_button: Some(39),
+            ..Settings::default()
+        });
+        engine.process(controls(&[], 0, 100));
+        let effects = engine.process(controls(&[39], 1, 100));
+        assert_eq!(
+            effects.midi,
+            vec![[0xb0, 74, 65], [0xb0, 1, strip_value(100)]]
+        );
+        assert!(matches!(
+            effects.events[1],
+            Event::Assignment {
+                encoder_alternate: true,
+                touch_strip_alternate: true,
+                strip_touched: true,
+                ..
+            }
+        ));
+        assert!(matches!(effects.events[2], Event::Encoder { cc: 74, .. }));
+        assert!(matches!(effects.events[3], Event::Strip { cc: 1, .. }));
+        let release = engine.process(controls(&[], 1, 100));
+        assert!(release.midi.is_empty());
+    }
+
+    #[test]
+    fn independent_switches_and_absolute_values_are_preserved() {
+        let mut engine = Engine::new(Settings {
+            encoder_mode: "absolute".into(),
+            encoder_initial: 20,
+            encoder_switch_button: Some(3),
+            encoder_alternate: EncoderAssignment {
+                mode: "absolute".into(),
+                initial: 90,
+                step: 2,
+                invert: true,
+                min: 80,
+                max: 100,
+                ..EncoderAssignment::default()
+            },
+            touch_strip_switch_button: Some(11),
+            ..Settings::default()
+        });
+        engine.process(controls(&[], 0, 0));
+        assert_eq!(
+            engine.process(controls(&[], 1, 0)).midi,
+            vec![[0xb0, 1, 21]]
+        );
+        engine.process(controls(&[3], 1, 0));
+        assert!(!engine.touch_strip_alternate);
+        assert_eq!(engine.encoder_value, 90);
+        assert_eq!(
+            engine.process(controls(&[], 2, 0)).midi,
+            vec![[0xb0, 74, 88]]
+        );
+        engine.process(controls(&[3], 2, 0));
+        assert_eq!(engine.encoder_value, 21);
+        assert_eq!(
+            engine.process(controls(&[], 3, 0)).midi,
+            vec![[0xb0, 1, 22]]
+        );
+        engine.process(controls(&[11], 3, 0));
+        assert!(!engine.encoder_alternate);
+        assert!(engine.touch_strip_alternate);
+        engine.process(controls(&[3], 3, 0));
+        assert_eq!(engine.encoder_value, 88);
+        assert_eq!(
+            engine.process(controls(&[], 10, 0)).midi,
+            vec![[0xb0, 74, 80]]
+        );
+    }
+
+    #[test]
+    fn alternate_relative_assignment_uses_its_format_step_and_direction() {
+        let mut engine = Engine::new(Settings {
+            encoder_switch_button: Some(3),
+            encoder_alternate: EncoderAssignment {
+                cc: 71,
+                relative_format: "twos_complement".into(),
+                step: 3,
+                invert: true,
+                ..EncoderAssignment::default()
+            },
+            ..Settings::default()
+        });
+        engine.process(controls(&[], 15, 0));
+        assert_eq!(
+            engine.process(controls(&[3], 0, 0)).midi,
+            vec![[0xb0, 71, 127]; 3]
+        );
+    }
+
+    #[test]
+    fn switching_clears_outgoing_pitch_and_sustain_without_releasing_notes() {
+        for (mode, cc, cleanup) in [("pitch_bend", 9, [0xe2, 0, 64]), ("cc", 64, [0xb2, 64, 0])] {
+            let mut engine = Engine::new(Settings {
+                midi_channel: 3,
+                touch_strip_mode: mode.into(),
+                touch_strip_cc: cc,
+                touch_strip_switch_button: Some(11),
+                ..Settings::default()
+            });
+            engine.process(pad(12, PadEventType::NoteOn, 2048));
+            engine.process(controls(&[], 0, 200));
+            let effects = engine.process(controls(&[11], 0, 200));
+            assert_eq!(effects.midi, vec![cleanup, [0xb2, 1, 127]]);
+            assert!(engine.held_pads[12]);
+            engine.process(controls(&[], 0, 0));
+            engine.process(controls(&[11], 0, 0));
+            engine.process(controls(&[], 0, 200));
+            engine.process(controls(&[], 0, 0));
+            assert_eq!(engine.process(controls(&[11], 0, 0)).midi, vec![cleanup]);
+        }
+        let mut engine = Engine::new(Settings {
+            encoder_cc: 64,
+            encoder_switch_button: Some(3),
+            ..Settings::default()
+        });
+        engine.process(controls(&[], 0, 0));
+        engine.process(controls(&[], 1, 0));
+        assert_eq!(
+            engine.process(controls(&[3], 1, 0)).midi,
+            vec![[0xb0, 64, 0]]
+        );
+    }
+
+    #[test]
+    fn hidden_switching_has_identical_midi_lights_and_recoverable_selection() {
+        let settings = Settings {
+            encoder_switch_button: Some(3),
+            touch_strip_switch_button: Some(11),
+            ..Settings::default()
+        };
+        let mut observed = Engine::new(settings.clone());
+        let mut hidden = Engine::new(settings);
+        hidden.set_observing(false);
+        for (pressed, encoder, slider) in [
+            (vec![], 0, 0),
+            (vec![3, 11], 1, 120),
+            (vec![3, 11], 2, 130),
+            (vec![], 2, 0),
+        ] {
+            let normal = observed.process(controls(&pressed, encoder, slider));
+            let quiet = hidden.process(controls(&pressed, encoder, slider));
+            assert_eq!(normal.midi, quiet.midi);
+            assert_eq!(quiet.events.capacity(), 0);
+            assert_matching_lights(&observed, &hidden);
+        }
+        let snapshot = serde_json::to_value(hidden.snapshot()).unwrap();
+        assert_eq!(snapshot["encoder_alternate"], true);
+        assert_eq!(snapshot["touch_strip_alternate"], true);
+        assert_eq!(snapshot["encoder_value"], 65);
+        assert_eq!(snapshot["strip_value"], strip_value(130));
+        assert_eq!(snapshot["strip_touched"], false);
+    }
+
+    #[test]
+    fn configure_and_panic_do_not_retrigger_held_switches() {
+        let mut engine = Engine::new(Settings {
+            encoder_switch_button: Some(3),
+            touch_strip_switch_button: Some(11),
+            ..Settings::default()
+        });
+        engine.process(controls(&[3, 11], 0, 0));
+        let mut settings = engine.settings.clone();
+        settings.notemaps[0] = 60; // Triggers release_all as a normal note remap.
+        engine.configure(settings);
+        assert!(engine.encoder_alternate && engine.touch_strip_alternate);
+        let effects = engine.process(controls(&[3, 11], 0, 0));
+        assert!(effects.midi.is_empty());
+        assert!(engine.encoder_alternate && engine.touch_strip_alternate);
+        let effects = engine.panic();
+        assert!(
+            !effects
+                .midi
+                .iter()
+                .any(|message| message[1] == 23 || message[1] == 31)
+        );
+        engine.process(controls(&[3, 11], 0, 0));
+        assert!(engine.encoder_alternate && engine.touch_strip_alternate);
+        engine.process(controls(&[], 0, 0));
+        engine.process(controls(&[3, 11], 0, 0));
+        assert!(!engine.encoder_alternate && !engine.touch_strip_alternate);
+    }
+
+    #[test]
+    fn configure_retains_banks_and_only_resets_changed_selector() {
+        let mut engine = Engine::new(Settings {
+            encoder_switch_button: Some(3),
+            touch_strip_switch_button: Some(11),
+            encoder_alternate: EncoderAssignment {
+                mode: "absolute".into(),
+                ..EncoderAssignment::default()
+            },
+            ..Settings::default()
+        });
+        engine.process(controls(&[], 0, 0));
+        engine.process(controls(&[3, 11], 1, 0));
+        assert_eq!(engine.encoder_value, 65);
+        let mut settings = engine.settings.clone();
+        settings.pad_colors[0] = 1;
+        assert!(engine.configure(settings).midi.is_empty());
+        assert!(engine.encoder_alternate && engine.touch_strip_alternate);
+        assert_eq!(engine.encoder_value, 65);
+        let mut settings = engine.settings.clone();
+        settings.encoder_alternate.initial = 30;
+        engine.configure(settings);
+        assert!(engine.encoder_alternate);
+        assert_eq!(engine.encoder_value, 30);
+        let mut settings = engine.settings.clone();
+        settings.encoder_switch_button = None;
+        let effects = engine.configure(settings);
+        assert!(!engine.encoder_alternate && engine.touch_strip_alternate);
+        assert_eq!(engine.encoder_value, 64);
+        assert!(matches!(
+            effects.events.last(),
+            Some(Event::Assignment {
+                encoder_alternate: false,
+                touch_strip_alternate: true,
+                ..
+            })
+        ));
+        assert!(engine.process(controls(&[], 1, 0)).midi.is_empty()); // No unmatched CC release.
+    }
+
+    #[test]
+    fn linking_selectors_resets_both_banks_and_clears_outgoing_outputs() {
+        for link_encoder in [false, true] {
+            let mut engine = Engine::new(Settings {
+                encoder_switch_button: Some(3),
+                touch_strip_switch_button: Some(11),
+                encoder_alternate: EncoderAssignment {
+                    cc: 64,
+                    ..EncoderAssignment::default()
+                },
+                touch_strip_alternate: StripAssignment {
+                    mode: "pitch_bend".into(),
+                    ..StripAssignment::default()
+                },
+                ..Settings::default()
+            });
+            engine.process(pad(12, PadEventType::NoteOn, 2048));
+            engine.process(controls(&[], 0, 0));
+            engine.process(controls(&[3, 11], 1, 200));
+            engine.process(controls(&[], 1, 0));
+            let mut settings = engine.settings.clone();
+            if link_encoder {
+                settings.encoder_switch_button = Some(11);
+            } else {
+                settings.touch_strip_switch_button = Some(3);
+            }
+            let effects = engine.configure(settings);
+            assert_eq!(effects.midi, vec![[0xb0, 64, 0], [0xe0, 0, 64]]);
+            assert!(!engine.encoder_alternate && !engine.touch_strip_alternate);
+            assert!(engine.held_pads[12]);
+            engine.process(controls(&[if link_encoder { 11 } else { 3 }], 1, 0));
+            assert!(engine.encoder_alternate && engine.touch_strip_alternate);
+        }
+    }
+
+    #[test]
+    fn reserving_an_already_pressed_button_releases_cc_without_switching_or_cutting_notes() {
+        let mut engine = Engine::new(Settings::default());
+        engine.process(pad(12, PadEventType::NoteOn, 2048));
+        engine.process(controls(&[3], 0, 0));
+        let mut settings = engine.settings.clone();
+        settings.encoder_switch_button = Some(3);
+        assert_eq!(engine.configure(settings).midi, vec![[0xb0, 23, 0]]);
+        assert!(engine.held_pads[12]);
+        engine.process(controls(&[3], 0, 0));
+        assert!(!engine.encoder_alternate);
+        assert!(engine.process(controls(&[], 0, 0)).midi.is_empty());
+        engine.process(controls(&[3], 0, 0));
+        assert!(engine.encoder_alternate);
     }
 
     #[test]
@@ -649,11 +1112,11 @@ mod tests {
         for index in 2..100 {
             engine.process(controls(&[], index % 16, 0));
         }
-        assert_eq!(engine.encoder_absolute, 127);
+        assert_eq!(engine.encoder_absolute[0], 127);
         for index in (0..200).rev() {
             engine.process(controls(&[], index % 16, 0));
         }
-        assert_eq!(engine.encoder_absolute, 0);
+        assert_eq!(engine.encoder_absolute[0], 0);
     }
 
     #[test]
@@ -753,7 +1216,7 @@ mod tests {
         settings.encoder_max = 80;
         settings.encoder_initial = 60;
         engine.configure(settings);
-        assert_eq!(engine.encoder_absolute, 60);
+        assert_eq!(engine.encoder_absolute[0], 60);
         assert!(engine.process(controls(&[], 3, 0)).midi.is_empty());
         assert_eq!(
             engine.process(controls(&[], 4, 0)).midi,

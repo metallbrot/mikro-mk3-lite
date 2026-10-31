@@ -30,6 +30,7 @@ On macOS, the driver waits for USB events and commands without periodic device p
 - **Buttons:** individual CC assignments with press/release feedback.
 - **Knob:** relative or absolute CC, direction, step size, range, and separate press/touch mappings.
 - **Touch strip:** CC or 14-bit pitch bend.
+- **Button switching:** two assignments each for the knob and touch strip, toggled by a hardware button, including while the app runs in the background.
 - **Presets:** import/export JSON from the sidebar. Settings save automatically. **Setup → Reset MIDI assignments** preserves colors and supports Undo.
 - **Background:** choose **Run in background** in the sidebar to close the window and keep playing. In **Setup → App behavior** (⌘,), choose whether closing the window keeps the app running and whether it appears in the menu bar, Dock, or both. At least one remains enabled so you can always reopen the app. These preferences save separately from MIDI presets.
 - **Menu bar:** view controller status, open the window, start or stop the driver, send All notes off, or quit.
@@ -63,6 +64,14 @@ On macOS, the driver waits for USB events and commands without periodic device p
 Match your DAW's relative encoder format: **64 offset = 65/63**, **two's complement = 1/127**, or **sign magnitude = 1/65**. Step size is 1–16; relative mode sends repeated increments. Absolute mode defaults to 0–127, starting at 64.
 
 Use MIDI Learn to assign controls. Play, Record, and Stop send CC 42, 43, and 44—not MIDI clock or transport messages. The strip holds its last value after release; Panic centers pitch bend. Pad colors use the controller's fixed palette.
+
+### Switch assignments while playing
+
+In **Knob** or **Touch strip**, choose a **Switch button**, then use **Edit A** and **Edit B** to configure the two assignments. Press and release that hardware button to toggle between them. Choose the same button on both pages to switch both controls together, or choose separate buttons for independent switching. **Off** keeps the original single-assignment behavior.
+
+The selected button is reserved for switching and stops sending its usual CC. Its LED stays lit while assignment B is selected (the knob press has no LED). The app shows the active assignment separately from the assignment you are editing. Each knob assignment keeps its own absolute value, and switching away from a strip assignment releases any pitch bend or sustain it was sending.
+
+Mappings and switch-button choices save with your settings and exported presets. The driver starts on A; Panic and USB reconnection preserve the active assignment. Changing a control’s switch button returns that control to A; assigning a shared button returns both to A.
 
 ## Troubleshooting
 

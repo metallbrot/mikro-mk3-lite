@@ -1,5 +1,76 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct EncoderAssignment {
+    pub cc: u8,
+    pub mode: String,
+    pub step: u8,
+    pub invert: bool,
+    pub relative_format: String,
+    pub min: u8,
+    pub max: u8,
+    pub initial: u8,
+}
+
+impl Default for EncoderAssignment {
+    fn default() -> Self {
+        Self {
+            cc: 74,
+            mode: "relative".into(),
+            step: 1,
+            invert: false,
+            relative_format: "offset".into(),
+            min: 0,
+            max: 127,
+            initial: 64,
+        }
+    }
+}
+
+impl EncoderAssignment {
+    fn validate(&self) -> Result<(), String> {
+        if self.cc > 127
+            || !matches!(self.mode.as_str(), "relative" | "absolute")
+            || !(1..=16).contains(&self.step)
+            || !matches!(
+                self.relative_format.as_str(),
+                "offset" | "twos_complement" | "sign_magnitude"
+            )
+            || self.max > 127
+            || self.min >= self.max
+            || !(self.min..=self.max).contains(&self.initial)
+        {
+            return Err("Invalid encoder_alternate CC, mode, step, format, or value range".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn value_mapping_changed(&self, other: &Self) -> bool {
+        self.cc != other.cc
+            || self.mode != other.mode
+            || self.min != other.min
+            || self.max != other.max
+            || self.initial != other.initial
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct StripAssignment {
+    pub cc: u8,
+    pub mode: String,
+}
+
+impl Default for StripAssignment {
+    fn default() -> Self {
+        Self {
+            cc: 1,
+            mode: "cc".into(),
+        }
+    }
+}
+
 /// Arrays follow the device report order: top row first, left to right.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -20,8 +91,12 @@ pub(crate) struct Settings {
     pub encoder_min: u8,
     pub encoder_max: u8,
     pub encoder_initial: u8,
+    pub encoder_switch_button: Option<u8>,
+    pub encoder_alternate: EncoderAssignment,
     pub touch_strip_cc: u8,
     pub touch_strip_mode: String,
+    pub touch_strip_switch_button: Option<u8>,
+    pub touch_strip_alternate: StripAssignment,
     pub poly_aftertouch: bool,
 }
 
@@ -46,14 +121,49 @@ impl Default for Settings {
             encoder_min: 0,
             encoder_max: 127,
             encoder_initial: 64,
+            encoder_switch_button: None,
+            encoder_alternate: EncoderAssignment::default(),
             touch_strip_cc: 9,
             touch_strip_mode: "cc".into(),
+            touch_strip_switch_button: None,
+            touch_strip_alternate: StripAssignment::default(),
             poly_aftertouch: false,
         }
     }
 }
 
 impl Settings {
+    pub(crate) fn encoder_assignments(&self) -> [EncoderAssignment; 2] {
+        [
+            EncoderAssignment {
+                cc: self.encoder_cc,
+                mode: self.encoder_mode.clone(),
+                step: self.encoder_step,
+                invert: self.encoder_invert,
+                relative_format: self.encoder_relative_format.clone(),
+                min: self.encoder_min,
+                max: self.encoder_max,
+                initial: self.encoder_initial,
+            },
+            self.encoder_alternate.clone(),
+        ]
+    }
+
+    pub(crate) fn strip_assignments(&self) -> [StripAssignment; 2] {
+        [
+            StripAssignment {
+                cc: self.touch_strip_cc,
+                mode: self.touch_strip_mode.clone(),
+            },
+            self.touch_strip_alternate.clone(),
+        ]
+    }
+
+    pub(crate) fn is_switch_button(&self, button: usize) -> bool {
+        self.encoder_switch_button == Some(button as u8)
+            || self.touch_strip_switch_button == Some(button as u8)
+    }
+
     pub(crate) fn from_config(config: config::Config) -> Result<Self, Box<dyn std::error::Error>> {
         // config's typed deserializer coerces strings and fractional numbers.
         // Preserve source types so files follow the same strict schema as stdin.
@@ -109,6 +219,23 @@ impl Settings {
         if !matches!(self.touch_strip_mode.as_str(), "cc" | "pitch_bend") {
             return Err("touch_strip_mode must be 'cc' or 'pitch_bend'".into());
         }
+        for button in [self.encoder_switch_button, self.touch_strip_switch_button]
+            .into_iter()
+            .flatten()
+        {
+            if button > 39 {
+                return Err("Assignment switch buttons must be between 0 and 39".into());
+            }
+        }
+        self.encoder_alternate.validate()?;
+        if self.touch_strip_alternate.cc > 127
+            || !matches!(
+                self.touch_strip_alternate.mode.as_str(),
+                "cc" | "pitch_bend"
+            )
+        {
+            return Err("Invalid touch_strip_alternate CC or mode".into());
+        }
         for (name, value) in [
             ("client_name", &self.client_name),
             ("port_name", &self.port_name),
@@ -127,6 +254,71 @@ impl Settings {
 mod tests {
     use super::Settings;
     use config::{Config, File, FileFormat};
+
+    #[test]
+    fn legacy_presets_disable_switching_and_alternates_roundtrip() {
+        let legacy: Settings = serde_json::from_str(r#"{"encoder_cc":71}"#).unwrap();
+        assert_eq!(legacy.encoder_switch_button, None);
+        assert_eq!(legacy.touch_strip_switch_button, None);
+        assert_eq!(legacy.encoder_alternate.cc, 74);
+        assert_eq!(legacy.touch_strip_alternate.cc, 1);
+        let source = r#"{"encoder_switch_button":39,"touch_strip_switch_button":11,"encoder_alternate":{"cc":2,"mode":"absolute","initial":20},"touch_strip_alternate":{"mode":"pitch_bend"}}"#;
+        let settings: Settings = serde_json::from_str(source).unwrap();
+        settings.validate().unwrap();
+        assert_eq!(settings.encoder_alternate.step, 1);
+        assert_eq!(settings.touch_strip_alternate.cc, 1);
+        assert_eq!(
+            serde_json::from_str::<Settings>(&serde_json::to_string(&settings).unwrap()).unwrap(),
+            settings
+        );
+        let toml = "encoder_switch_button = 3\ntouch_strip_switch_button = 3\n[encoder_alternate]\ncc = 74\n[touch_strip_alternate]\nmode = 'pitch_bend'";
+        Settings::from_config(
+            Config::builder()
+                .add_source(File::from_str(toml, FileFormat::Toml))
+                .build()
+                .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn assignment_switches_and_alternates_reject_invalid_values() {
+        for source in [
+            r#"{"encoder_switch_button":40}"#,
+            r#"{"touch_strip_switch_button":255}"#,
+            r#"{"encoder_alternate":{"cc":128}}"#,
+            r#"{"encoder_alternate":{"mode":"wrong"}}"#,
+            r#"{"encoder_alternate":{"step":0}}"#,
+            r#"{"encoder_alternate":{"step":17}}"#,
+            r#"{"encoder_alternate":{"relative_format":"wrong"}}"#,
+            r#"{"encoder_alternate":{"min":64,"max":64}}"#,
+            r#"{"encoder_alternate":{"max":128}}"#,
+            r#"{"encoder_alternate":{"initial":128}}"#,
+            r#"{"touch_strip_alternate":{"cc":128}}"#,
+            r#"{"touch_strip_alternate":{"mode":"wrong"}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Settings>(source)
+                    .unwrap()
+                    .validate()
+                    .is_err(),
+                "accepted {source}"
+            );
+        }
+        for source in [
+            r#"{"encoder_switch_button":-1}"#,
+            r#"{"encoder_switch_button":"3"}"#,
+            r#"{"encoder_alternate":{"unexpected":1}}"#,
+            r#"{"touch_strip_alternate":{"unexpected":1}}"#,
+            r#"{"encoder_alternate":{"step":1.5}}"#,
+            r#"{"touch_strip_alternate":{"cc":"1"}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Settings>(source).is_err(),
+                "accepted {source}"
+            );
+        }
+    }
 
     #[test]
     fn json_and_toml_preserve_defaults() {
