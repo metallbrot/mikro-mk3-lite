@@ -56,7 +56,7 @@ extension Color {
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
-        window.title = "Mikro MIDI"
+        window.title = "Mikro MK3 Lite"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -64,7 +64,7 @@ extension Color {
         window.contentMinSize = NSSize(width: 1120, height: 750)
         window.contentView = NSHostingView(rootView: MikroWindow(model: model)
             .preferredColorScheme(.dark)
-            .alert("Mikro MIDI", isPresented: Binding(get: { self.model.errorMessage != nil }, set: { if !$0 { self.model.errorMessage = nil } })) {
+            .alert("Mikro MK3 Lite", isPresented: Binding(get: { self.model.errorMessage != nil }, set: { if !$0 { self.model.errorMessage = nil } })) {
                 Button("OK", role: .cancel) { self.model.errorMessage = nil }
             } message: { Text(self.model.errorMessage ?? "") })
         window.center()
@@ -94,7 +94,7 @@ extension Color {
                 Button("Run in background") { model.appBehavior.hideWindow() }
             }
             CommandGroup(replacing: .help) {
-                Button("Mikro MIDI Help") {
+                Button("Mikro MK3 Lite Help") {
                     model.workspace = .setup
                     model.appBehavior.showWindow()
                 }
@@ -106,7 +106,7 @@ extension Color {
         )) {
             MikroMenuBarContent(model: model)
         } label: {
-            Image(systemName: "square.grid.3x3.fill").accessibilityLabel("Mikro MIDI")
+            Image(systemName: "square.grid.3x3.fill").accessibilityLabel("Mikro MK3 Lite")
         }.menuBarExtraStyle(.menu)
     }
 }
@@ -167,7 +167,7 @@ struct MikroMenuBarContent: View {
     var body: some View {
         Text("Maschine Mikro MK3 · \(model.stateTitle)")
         Divider()
-        Button("Show Mikro MIDI") { model.appBehavior.showWindow() }
+        Button("Show Mikro MK3 Lite") { model.appBehavior.showWindow() }
         Button(model.hasProcess ? "Stop driver" : "Start driver") {
             if model.hasProcess { model.stop() } else { model.start() }
         }.disabled(model.preview)
@@ -183,6 +183,6 @@ struct MikroMenuBarContent: View {
             model.appBehavior.showWindow()
         }
         Divider()
-        Button("Quit Mikro MIDI") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+        Button("Quit Mikro MK3 Lite") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
     }
 }

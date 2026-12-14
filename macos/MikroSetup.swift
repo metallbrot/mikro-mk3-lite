@@ -69,7 +69,7 @@ struct MikroSetupPage: View {
                         label("GET STARTED")
                         helpStep("1", "Connect USB", "Close other controller software.")
                         helpStep("2", "Enable MIDI input", "Select “\(model.settings.port_name)” in your music app.")
-                        helpStep("3", "Load an instrument", "Load a drum kit or synth. Mikro MIDI sends MIDI, not audio.")
+                        helpStep("3", "Load an instrument", "Load a drum kit or synth. Mikro MK3 Lite sends MIDI, not audio.")
                     }.padding(22).frame(maxWidth: .infinity).background(Studio.accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
                 }
                 HStack(spacing: 18) {
@@ -123,7 +123,7 @@ struct MikroSetupPage: View {
                 Spacer()
                 Button("Run in background") { behavior.hideWindow() }
                     .buttonStyle(.bordered).controlSize(.small)
-                    .help("Close this window and keep Mikro MIDI running.")
+                    .help("Close this window and keep Mikro MK3 Lite running.")
             }
             Rectangle().fill(Studio.line).frame(height: 1)
             HStack(alignment: .top, spacing: 30) {
@@ -143,7 +143,7 @@ struct MikroSetupPage: View {
                 ))
                 if model.loginItem.requiresApproval {
                     HStack {
-                        Text("Allow Mikro MIDI in Login Items to finish enabling startup.")
+                        Text("Allow Mikro MK3 Lite in Login Items to finish enabling startup.")
                             .font(.system(size: 11)).foregroundStyle(Studio.muted)
                         Spacer()
                         Button("Open Login Items…") { model.loginItem.openLoginItemsSettings() }
@@ -154,7 +154,7 @@ struct MikroSetupPage: View {
                     Text(error).font(.system(size: 11)).foregroundStyle(Studio.palette[1])
                 }
             }
-            Text("Reopen from the menu bar or Dock. Quit Mikro MIDI to stop the driver.")
+            Text("Reopen from the menu bar or Dock. Quit Mikro MK3 Lite to stop the driver.")
                 .font(.system(size: 11)).foregroundStyle(Studio.muted)
         }
         .padding(22).background(Studio.surface, in: RoundedRectangle(cornerRadius: 12))

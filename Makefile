@@ -20,7 +20,7 @@ check-app:
 	target/swift-checks/assignments
 
 check-launch: app
-	swift scripts/check-launch.swift "dist/Mikro MIDI.app"
+	swift scripts/check-launch.swift "dist/Mikro MK3 Lite.app"
 
 run: app
-	open "dist/Mikro MIDI.app"
+	open "dist/Mikro MK3 Lite.app"

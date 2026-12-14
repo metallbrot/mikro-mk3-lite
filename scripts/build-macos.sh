@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
-  echo "Build Mikro MIDI on an Apple Silicon Mac (arm64)." >&2
+  echo "Build Mikro MK3 Lite on an Apple Silicon Mac (arm64)." >&2
   exit 1
 fi
 
@@ -22,8 +22,8 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-APP="$ROOT/dist/Mikro MIDI.app"
-ARCHIVE="$ROOT/dist/Mikro-MIDI-$VERSION-macOS-arm64.zip"
+APP="$ROOT/dist/Mikro MK3 Lite.app"
+ARCHIVE="$ROOT/dist/Mikro-MK3-Lite-$VERSION-macOS-arm64.zip"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 if [[ -n "$NOTARY_PROFILE" && "$SIGNING_IDENTITY" == - ]]; then
@@ -41,17 +41,17 @@ fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -parse-as-library -module-name MikroMIDI \
+swiftc -O -parse-as-library -module-name MikroMK3Lite \
   -target arm64-apple-macosx14.0 \
   macos/*.swift -framework SwiftUI -framework AppKit \
-  -o "$APP/Contents/MacOS/Mikro MIDI"
+  -o "$APP/Contents/MacOS/Mikro MK3 Lite"
 
 cp target/release/driver "$APP/Contents/MacOS/mikro-driver"
 cp macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cat > "$APP/Contents/Resources/CREDITS.txt" <<'CREDITS'
-Mikro MIDI by Hannes Schneidermayer
-https://github.com/schneidermayer/mikro-midi
+Mikro MK3 Lite by Hannes Schneidermayer
+https://github.com/schneidermayer/mikro-mk3-lite
 
 Built on the MIT-licensed Maschine Mikro MK3 driver by r00tman (Viktor Rudnev).
 https://github.com/r00tman/maschine-mikro-mk3-driver
@@ -64,9 +64,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Mikro MIDI</string>
-  <key>CFBundleDisplayName</key><string>Mikro MIDI</string>
-  <key>CFBundleExecutable</key><string>Mikro MIDI</string>
+  <key>CFBundleName</key><string>Mikro MK3 Lite</string>
+  <key>CFBundleDisplayName</key><string>Mikro MK3 Lite</string>
+  <key>CFBundleExecutable</key><string>Mikro MK3 Lite</string>
   <key>CFBundleIdentifier</key><string>com.schneidermayer.mikro-midi</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>

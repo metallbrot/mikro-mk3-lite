@@ -38,7 +38,7 @@ pub(crate) enum DriverEvent {
 }
 
 #[derive(Parser, Debug)]
-#[clap(name = "Mikro MIDI", version = env!("CARGO_PKG_VERSION"), author = env!("CARGO_PKG_AUTHORS"))]
+#[clap(name = "Mikro MK3 Lite", version = env!("CARGO_PKG_VERSION"), author = env!("CARGO_PKG_AUTHORS"))]
 struct Args {
     #[clap(short, long, help = "Load settings from a JSON or TOML file")]
     config: Option<String>,
