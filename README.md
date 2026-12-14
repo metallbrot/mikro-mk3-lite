@@ -100,6 +100,12 @@ The build creates an ad-hoc signed app, ZIP, and checksum in `dist/`. For a nota
 
 The Rust bridge also runs independently: `cargo run --release -- --help`. Linux dependencies and USB permissions are covered in the [upstream guide](https://github.com/r00tman/maschine-mikro-mk3-driver#readme). Packaged releases are for macOS; hardware testing was performed on macOS 27.0.1.
 
+## Contributing
+
+We encourage **AI-assisted contributions and pull requests written by coding agents**. A MIDI mapping test, a fix for stuck notes, or clearer setup instructions for your DAW are all good places to start.
+
+Keep the change focused and explain how you checked it. For code changes, run `make check` and mention whether you tested with a Mikro MK3. You can contribute even without the controller.
+
 ## Credits
 
 By Hannes Schneidermayer, built on [r00tman's Maschine Mikro MK3 driver](https://github.com/r00tman/maschine-mikro-mk3-driver) by Viktor Rudnev. [MIT License](LICENSE).
